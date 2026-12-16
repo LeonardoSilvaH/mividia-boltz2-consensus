@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""Join MIVIDIA and boltz2 into one consensus table.
+
+    python scripts/build_consensus.py \
+        --mividia  ../MIVIDIA-project/Analysis/03_compute_delta_scores/docking_summary.csv \
+        --boltz2   ../boltz2-mutation-screening/boltz2_work/deltas.csv \
+        --matched  ../MIVIDIA-project/Analysis/02_matched_pockets/02_matched_pockets.csv \
+        --out      Results
+
+Writes ``Results/consensus.csv``, one row per (gene, mutation, drug), and
+prints the agreement breakdown. Exits non-zero if the two inputs share no
+pairs at all, which almost always means a key convention drifted rather than
+that the pipelines disagree.
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from consensus import (  # noqa: E402
+    Thresholds,
+    build,
+    load_boltz2,
+    load_ligand_atoms,
+    load_mividia,
+    load_mividia_matched,
+    order_columns,
+)
+from consensus.build import DEFAULT_PLANTS_EPS, DEFAULT_PRED_EPS  # noqa: E402
+from consensus.stats import agreement_counts  # noqa: E402
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument("--mividia", type=Path, required=True,
+                        help="MIVIDIA docking_summary.csv")
+    parser.add_argument("--boltz2", type=Path, required=True,
+                        help="boltz2 deltas.csv")
+    parser.add_argument("--matched", type=Path,
+                        help="MIVIDIA 02_matched_pockets.csv, to label the "
+                             "pairs step 03 declined to score")
+    parser.add_argument("--ligand-atoms", type=Path,
+                        help="ligand_atoms.csv from annotate_ligands.py")
+    parser.add_argument("--out", type=Path, default=Path("Results"))
+    parser.add_argument("--plants-eps", type=float, default=DEFAULT_PLANTS_EPS,
+                        help="below this, a Δ PLANTS score is called neutral "
+                             f"(default {DEFAULT_PLANTS_EPS})")
+    parser.add_argument("--pred-eps", type=float, default=DEFAULT_PRED_EPS,
+                        help="below this, a Δ log10(IC50) is called neutral "
+                             f"(default {DEFAULT_PRED_EPS})")
+    args = parser.parse_args()
+
+    mividia = load_mividia(args.mividia)
+    boltz2 = load_boltz2(args.boltz2)
+    matched = load_mividia_matched(args.matched) if args.matched else None
+    atoms = load_ligand_atoms(args.ligand_atoms) if args.ligand_atoms else None
+
+    print(f"MIVIDIA : {len(mividia):>6} scored pairs   {args.mividia}")
+    print(f"boltz2  : {len(boltz2):>6} scored pairs   {args.boltz2}")
+    if matched is not None:
+        print(f"pockets : {len(matched):>6} pairs with an outcome")
+
+    shared = mividia.index.intersection(boltz2.index)
+    print(f"shared  : {len(shared):>6} pairs in both")
+
+    if len(shared) == 0:
+        print(
+            "\nERROR: the two tables share no (gene, mutation, drug) at all.\n"
+            "That is a key mismatch, not a scientific result. Check a few "
+            "keys on each side:\n"
+            f"  MIVIDIA: {list(mividia.index[:3])}\n"
+            f"  boltz2 : {list(boltz2.index[:3])}",
+            file=sys.stderr,
+        )
+        return 1
+
+    frame = order_columns(
+        build(
+            mividia,
+            boltz2,
+            matched=matched,
+            ligand_atoms=atoms,
+            thresholds=Thresholds(
+                plants_eps=args.plants_eps, pred_eps=args.pred_eps
+            ),
+        )
+    )
+
+    args.out.mkdir(parents=True, exist_ok=True)
+    destination = args.out / "consensus.csv"
+    frame.to_csv(destination, index=False)
+
+    print(f"\nwrote {len(frame)} rows to {destination}\n")
+    counts = agreement_counts(frame)
+    for _, row in counts.iterrows():
+        print(f"  {row['agreement']:<20} {row['pairs']:>6}  {row['share']:6.1%}")
+
+    suspect = frame["suspect_model"].notna().sum()
+    if suspect:
+        print(f"\n{suspect} rows come from a mutant model qc_structures.py "
+              "flags as not a clean single substitution; they are labelled in "
+              "suspect_model and excluded from 'comparable'.")
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

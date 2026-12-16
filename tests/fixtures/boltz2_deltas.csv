@@ -1,0 +1,11 @@
+gene,variant,drug,mut_pred,wt_pred,delta_pred,delta_kcal_per_mol,mut_prob,wt_prob,delta_prob,mut_confidence,wt_confidence
+KRAS,pG12D,Trametinib,4.10,4.70,-0.60,0.818,0.81,0.70,0.11,0.82,0.84
+KRAS,pG12C,Trametinib,5.60,4.70,0.90,-1.228,0.52,0.70,-0.18,0.79,0.84
+KRAS,pG12D,Sorafenib,5.22,5.20,0.02,-0.027,0.44,0.45,-0.01,0.75,0.77
+KRAS,pG12C,Sorafenib,6.40,5.20,1.20,-1.637,0.21,0.45,-0.24,0.73,0.77
+MYC,pT58I,Olaparib,6.05,6.10,-0.05,0.068,0.33,0.34,-0.01,0.61,0.63
+MYC,pP74A,Olaparib,5.30,6.10,-0.80,1.091,0.58,0.34,0.24,0.44,0.63
+BRAF,pV600E,Dabrafenib,3.20,4.60,-1.40,1.910,0.93,0.76,0.17,0.88,0.89
+KRAS,pG13D,Trametinib,2.90,4.70,-1.80,2.455,0.95,0.70,0.25,0.86,0.84
+KRAS,pG13D,Sorafenib,5.50,5.20,0.30,-0.409,0.39,0.45,-0.06,0.74,0.77
+BRAF,pV600E,Trametinib,4.20,4.60,-0.40,0.546,0.68,0.64,0.04,0.81,0.89

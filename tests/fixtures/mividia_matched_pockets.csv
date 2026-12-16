@@ -1,0 +1,7 @@
+Protein,Drug,Mutation,MatchStatus,MatchMethod,ResidueOverlap,OverlapCoefficient,SharedResidues,SameProgram,Distance,WT_PocketRank,Mut_PocketRank
+KRAS,Trametinib,KRAS-G12D,Matched,residue,0.82,0.90,18,True,1.4,1,1
+KRAS,Trametinib,KRAS-G13D,Lost,,0.21,0.33,4,True,7.9,1,
+KRAS,Trametinib,KRAS-G13D,Lost,,0.14,0.25,3,True,9.2,2,
+KRAS,Sorafenib,KRAS-G13D,NotDocked,residue,0.74,0.86,15,True,1.7,1,
+KRAS,Sorafenib,KRAS-G13D,Lost,,0.18,0.30,3,True,8.4,2,
+MYC,Olaparib,MYC.T58I,Matched,residue,0.71,0.83,11,True,2.6,1,1
