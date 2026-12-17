@@ -267,6 +267,30 @@ fraction of a unit behind — so the fair question is whether Boltz-2 agreed
 with any placement PLANTS liked, not with the single one it ranked first.
 `--top-poses 1` restores the strict reading.
 
+### Every matched pocket, not one
+
+Step 02 can match **more than one pocket** for the same pair, and both the
+pose and the pocket are things Boltz-2 might agree with. So every matched
+mutant pocket is compared, each superposed in its own local frame — the
+alignment is centred on the pocket, so it cannot be shared between them.
+
+Two files come out:
+
+| file | one row per |
+|---|---|
+| `centroid_distance.csv` | pair — whichever matched pocket Boltz-2 came closest to |
+| `centroid_distance_per_pocket.csv` | pair × pocket — everything, nothing chosen |
+
+Keeping the closest pocket is **selection on the outcome being measured** —
+the same winner's curse as picking a pocket by `Mut_BestDockingScore`. So the
+run also reports how many pairs agree in the *top-ranked* pocket alone, which
+is the number nothing was selected on. Quote that one, and use the best-of-N
+as the upper bound it is. `n_pockets` says how many were available.
+
+This was also a bug: the lookup previously kept whichever matched row came
+last, so a pair whose ligand sat in its second pocket read as a site
+disagreement, arbitrarily and silently.
+
 6 Å is deliberately loose. A drug-sized ligand is itself 5–10 Å across, so
 centroids within 6 Å overlap substantially — but this is a threshold for
 looking, not a claim about what counts as the same pose. Change it with

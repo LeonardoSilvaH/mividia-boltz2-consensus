@@ -79,9 +79,13 @@ def find_model(root: Path, gene: str, variant: str) -> Path | None:
 
 
 def mutant_pocket_ranks(path: Path) -> dict:
-    """``(gene, mutation, drug) -> Mut_PocketRank``.
+    """``(gene, mutation, drug) -> [Mut_PocketRank, ...]``, best rank first.
 
-    The mutant pocket, because a mutant Boltz-2 prediction belongs beside the
+    *Every* matched pocket, not one. Step 02 can match more than one pocket
+    per pair, and reducing that to a single rank by keeping whichever row
+    came last picks arbitrarily and says nothing about having done so.
+
+    Mutant ranks, because a mutant Boltz-2 prediction belongs beside the
     mutant's pose. Using the WT rank would compare across arms of the delta.
     """
     frame = pd.read_csv(path)
@@ -91,7 +95,7 @@ def mutant_pocket_ranks(path: Path) -> dict:
             f"{path} is missing column(s): {', '.join(sorted(missing))}"
         )
 
-    out = {}
+    out: dict[tuple[str, str, str], set[int]] = {}
     for _, row in frame.iterrows():
         gene = normalize_gene(row["Protein"])
         mutation = normalize_variant(gene, row["Mutation"])
@@ -101,8 +105,9 @@ def mutant_pocket_ranks(path: Path) -> dict:
             rank = int(row["Mut_PocketRank"])
         except (TypeError, ValueError):
             continue
-        out[(gene, mutation, normalize_drug(row["Drug"]))] = rank
-    return out
+        out.setdefault((gene, mutation, normalize_drug(row["Drug"])),
+                       set()).add(rank)
+    return {key: sorted(ranks) for key, ranks in out.items()}
 
 
 def main() -> int:
@@ -169,13 +174,16 @@ def main() -> int:
         drug = normalize_drug(result["drug"])
         key = (gene, mutation, drug)
 
-        rank = ranks.get(key)
-        if rank is None:
+        pocket_ranks = ranks.get(key)
+        if not pocket_ranks:
             skip("no matched mutant pocket")
             continue
 
-        poses = centroids.get((gene, mutation, drug, rank))
-        if not poses:
+        available = [
+            rank for rank in pocket_ranks
+            if centroids.get((gene, mutation, drug, rank))
+        ]
+        if not available:
             skip("pocket absent from pose_data.json")
             continue
 
@@ -214,49 +222,54 @@ def main() -> int:
             skip("no ligand in the predicted structure")
             continue
 
-        # The pocket is located before the superposition, because it is what
-        # the superposition should be centred on.
-        top = top_poses(poses, args.top_poses)
-        if not top:
-            skip("no scored pose in the pocket")
-            continue
-        best = top[0]
+        # Every matched pocket, each judged in its own local frame: the
+        # superposition is centred on the pocket, so it cannot be shared.
+        produced = 0
+        for pocket_rank in available:
+            poses = centroids[(gene, mutation, drug, pocket_rank)]
+            top = top_poses(poses, args.top_poses)
+            if not top:
+                continue
+            best = top[0]
 
-        try:
-            rotation, translation, rmsd, n_core, n_shared = superpose_local(
-                predicted.ca, reference, mapping=mapping,
-                centre=best.centre if args.radius > 0 else None,
-                radius=args.radius or DEFAULT_LOCAL_RADIUS,
-            )
-        except StructureError:
+            try:
+                rotation, translation, rmsd, n_core, n_shared = superpose_local(
+                    predicted.ca, reference, mapping=mapping,
+                    centre=best.centre if args.radius > 0 else None,
+                    radius=args.radius or DEFAULT_LOCAL_RADIUS,
+                )
+            except StructureError:
+                continue
+
+            moved = centroid @ rotation + translation
+            distance = float(np.linalg.norm(moved - best.centre))
+            top_pose, top_distance = nearest_pose(top, moved)
+            near, near_distance = nearest_pose(poses, moved)
+
+            produced += 1
+            rows.append({
+                "gene": gene,
+                "mutation": mutation,
+                "drug": drug,
+                "pocket_rank": pocket_rank,
+                "n_pockets": len(available),
+                "pose": best.pose,
+                "plants_score": best.score,
+                "n_poses": len(poses),
+                "centroid_distance": distance,
+                "top_pose": top_pose.pose if top_pose else None,
+                "top_distance": top_distance,
+                "n_top": len(top),
+                "nearest_pose": near.pose if near else None,
+                "nearest_distance": near_distance,
+                "superposition_rmsd": rmsd,
+                "n_core": n_core,
+                "n_superposed": n_shared,
+                "same_site": top_distance <= args.max_distance,
+            })
+
+        if not produced:
             skip("could not superpose onto the model")
-            continue
-
-        moved = centroid @ rotation + translation
-
-        distance = float(np.linalg.norm(moved - best.centre))
-        top_pose, top_distance = nearest_pose(top, moved)
-        near, near_distance = nearest_pose(poses, moved)
-
-        rows.append({
-            "gene": gene,
-            "mutation": mutation,
-            "drug": drug,
-            "pocket_rank": rank,
-            "pose": best.pose,
-            "plants_score": best.score,
-            "n_poses": len(poses),
-            "centroid_distance": distance,
-            "top_pose": top_pose.pose if top_pose else None,
-            "top_distance": top_distance,
-            "n_top": len(top),
-            "nearest_pose": near.pose if near else None,
-            "nearest_distance": near_distance,
-            "superposition_rmsd": rmsd,
-            "n_core": n_core,
-            "n_superposed": n_shared,
-            "same_site": top_distance <= args.max_distance,
-        })
 
     if not rows:
         print("No pair could be compared.", file=sys.stderr)
@@ -266,19 +279,50 @@ def main() -> int:
             print(resolve.explain(), file=sys.stderr)
         return 1
 
-    out = pd.DataFrame(rows).sort_values(["gene", "mutation", "drug"])
+    per_pocket = pd.DataFrame(rows).sort_values(
+        ["gene", "mutation", "drug", "pocket_rank"]
+    )
     args.out.parent.mkdir(parents=True, exist_ok=True)
+    per_pocket_path = args.out.with_name(f"{args.out.stem}_per_pocket.csv")
+    per_pocket.to_csv(per_pocket_path, index=False)
+
+    key = ["gene", "mutation", "drug"]
+
+    # The pair-level answer: whichever matched pocket Boltz-2 came closest
+    # to. This is selection on the outcome being measured -- the same
+    # winner's curse as choosing a pocket by Mut_BestDockingScore -- so the
+    # top-ranked pocket is reported beside it as the unselected baseline.
+    out = (
+        per_pocket.loc[per_pocket.groupby(key)["top_distance"].idxmin()]
+        .sort_values(key)
+        .reset_index(drop=True)
+    )
     out.to_csv(args.out, index=False)
+
+    first = (
+        per_pocket.loc[per_pocket.groupby(key)["pocket_rank"].idxmin()]
+        .reset_index(drop=True)
+    )
 
     same = int(out["same_site"].sum())
     total = len(out)
     median_rmsd = out["superposition_rmsd"].median()
 
-    print(f"Wrote {args.out} ({total} pairs).")
+    print(f"Wrote {args.out} ({total} pairs)")
+    print(f"  and  {per_pocket_path} ({len(per_pocket)} pocket comparisons).")
+    multi = int((out["n_pockets"] > 1).sum())
+    print(
+        f"  {multi} of {total} pairs had more than one matched pocket "
+        f"(up to {int(per_pocket['n_pockets'].max())})."
+    )
     print(
         f"  {same} of {total} put the ligand within {args.max_distance:g} A "
-        f"of one of MIVIDIA's top {args.top_poses} poses "
-        f"({total - same} further away, excluded from 'comparable')."
+        f"of one of MIVIDIA's top {args.top_poses} poses, in any matched "
+        f"pocket ({total - same} further away, excluded from 'comparable')."
+    )
+    print(
+        f"  {int(first['same_site'].sum())} of {total} do so in the "
+        f"top-ranked pocket alone -- the number not selected on the answer."
     )
     print(f"  median distance, best pose   {out['centroid_distance'].median():.2f} A")
     print(f"  median distance, top {args.top_poses:<2d}      {out['top_distance'].median():.2f} A")
