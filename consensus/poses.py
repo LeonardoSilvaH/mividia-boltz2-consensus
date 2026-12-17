@@ -143,6 +143,19 @@ def best_pose(poses: list[Pose]) -> Pose | None:
     return min(scored, key=lambda p: p.score) if scored else None
 
 
+def top_poses(poses: list[Pose], n: int) -> list[Pose]:
+    """The *n* best-scoring poses, best first.
+
+    MIVIDIA's delta comes from the top-scoring pose, but CHEMPLP's ranking
+    within a pocket is not authoritative -- the runner-up is often a
+    fraction of a unit behind. Letting the next few poses count asks the
+    fairer question: did Boltz-2 agree with any placement PLANTS liked,
+    rather than with the single one it happened to rank first.
+    """
+    scored = [pose for pose in poses if np.isfinite(pose.score)]
+    return sorted(scored, key=lambda pose: pose.score)[:max(1, n)]
+
+
 def nearest_pose(poses: list[Pose], point: np.ndarray) -> tuple[Pose | None, float]:
     """The pose closest to *point*, and that distance.
 

@@ -41,16 +41,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from consensus.keys import normalize_drug, normalize_gene, normalize_variant  # noqa: E402
 from consensus.poses import (  # noqa: E402
     PoseDataError,
-    best_pose,
     load_pose_centroids,
     nearest_pose,
+    top_poses,
 )
 from consensus.sites import (  # noqa: E402
+    DEFAULT_LOCAL_RADIUS,
     StructureError,
     StructureResolver,
     numbering_from_model,
     read_structure,
-    superpose,
+    superpose_local,
 )
 
 # Exploratory, and deliberately loose. A drug-sized ligand is itself ~5-10 A
@@ -59,6 +60,12 @@ from consensus.sites import (  # noqa: E402
 DEFAULT_MAX_DISTANCE = 6.0
 
 MIN_SUPERPOSED = 20
+
+# Above this, the two structures were never brought into register and no
+# distance below it means anything.
+SUSPECT_RMSD = 5.0
+
+DEFAULT_TOP_POSES = 3
 
 
 def find_model(root: Path, gene: str, variant: str) -> Path | None:
@@ -113,6 +120,14 @@ def main() -> int:
                         help="consolidated_projects, for the reference frame")
     parser.add_argument("--out", type=Path,
                         default=Path("Results/centroid_distance.csv"))
+    parser.add_argument("--top-poses", type=int, default=DEFAULT_TOP_POSES,
+                        help="how many of the best-scoring poses in the "
+                             "pocket count as MIVIDIA's answer "
+                             f"(default {DEFAULT_TOP_POSES})")
+    parser.add_argument("--radius", type=float, default=DEFAULT_LOCAL_RADIUS,
+                        help="superpose on residues within this many A of "
+                             f"the pocket (default {DEFAULT_LOCAL_RADIUS:g}); "
+                             "0 superposes globally")
     parser.add_argument("--max-distance", type=float,
                         default=DEFAULT_MAX_DISTANCE,
                         help="angstroms at or below which the two ligands "
@@ -199,26 +214,28 @@ def main() -> int:
             skip("no ligand in the predicted structure")
             continue
 
+        # The pocket is located before the superposition, because it is what
+        # the superposition should be centred on.
+        top = top_poses(poses, args.top_poses)
+        if not top:
+            skip("no scored pose in the pocket")
+            continue
+        best = top[0]
+
         try:
-            rotation, translation, rmsd = superpose(
-                predicted.ca, reference, mapping=mapping
+            rotation, translation, rmsd, n_core, n_shared = superpose_local(
+                predicted.ca, reference, mapping=mapping,
+                centre=best.centre if args.radius > 0 else None,
+                radius=args.radius or DEFAULT_LOCAL_RADIUS,
             )
         except StructureError:
             skip("could not superpose onto the model")
             continue
 
-        n_superposed = len(
-            {mapping[n - 1] for _, n in predicted.ca if 1 <= n <= len(mapping)}
-            & {n for _, n in reference}
-        )
         moved = centroid @ rotation + translation
 
-        best = best_pose(poses)
-        if best is None:
-            skip("no scored pose in the pocket")
-            continue
-
         distance = float(np.linalg.norm(moved - best.centre))
+        top_pose, top_distance = nearest_pose(top, moved)
         near, near_distance = nearest_pose(poses, moved)
 
         rows.append({
@@ -230,11 +247,15 @@ def main() -> int:
             "plants_score": best.score,
             "n_poses": len(poses),
             "centroid_distance": distance,
+            "top_pose": top_pose.pose if top_pose else None,
+            "top_distance": top_distance,
+            "n_top": len(top),
             "nearest_pose": near.pose if near else None,
             "nearest_distance": near_distance,
             "superposition_rmsd": rmsd,
-            "n_superposed": n_superposed,
-            "same_site": distance <= args.max_distance,
+            "n_core": n_core,
+            "n_superposed": n_shared,
+            "same_site": top_distance <= args.max_distance,
         })
 
     if not rows:
@@ -251,17 +272,33 @@ def main() -> int:
 
     same = int(out["same_site"].sum())
     total = len(out)
+    median_rmsd = out["superposition_rmsd"].median()
+
     print(f"Wrote {args.out} ({total} pairs).")
     print(
-        f"  {same} of {total} put the ligand within "
-        f"{args.max_distance:g} A of MIVIDIA's best pose "
+        f"  {same} of {total} put the ligand within {args.max_distance:g} A "
+        f"of one of MIVIDIA's top {args.top_poses} poses "
         f"({total - same} further away, excluded from 'comparable')."
     )
-    print(f"  median centroid distance   {out['centroid_distance'].median():.2f} A")
-    print(f"  median nearest-pose distance {out['nearest_distance'].median():.2f} A")
-    print(f"  median superposition RMSD  {out['superposition_rmsd'].median():.2f} A")
+    print(f"  median distance, best pose   {out['centroid_distance'].median():.2f} A")
+    print(f"  median distance, top {args.top_poses:<2d}      {out['top_distance'].median():.2f} A")
+    print(f"  median distance, any pose    {out['nearest_distance'].median():.2f} A")
+    print(f"  median superposition RMSD    {median_rmsd:.2f} A"
+          f"   (on {out['n_core'].median():.0f} of {out['n_superposed'].median():.0f} residues)")
 
-    poor = out[out["n_superposed"] < MIN_SUPERPOSED]
+    # Read this before anything else. A fit this poor means the two
+    # structures were never in register, and every distance above is a
+    # measure of that failure rather than of the biology.
+    if median_rmsd > SUSPECT_RMSD:
+        print(
+            f"\n  WARNING: median superposition RMSD is {median_rmsd:.1f} A. "
+            f"The two structures are not in register, so the distances above "
+            f"say nothing about the sites. Try a smaller --radius, and check "
+            f"that --models-root holds the models CoBDock docked into.",
+            file=sys.stderr,
+        )
+
+    poor = out[out["n_core"] < MIN_SUPERPOSED]
     if len(poor):
         print(
             f"  WARNING: {len(poor)} pair(s) superposed on fewer than "

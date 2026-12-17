@@ -254,10 +254,18 @@ either file.
 | column | meaning |
 |---|---|
 | `pose` / `plants_score` | the pose MIVIDIA's Δ came from — lowest CHEMPLP in the matched mutant pocket |
-| `centroid_distance` | Å between that pose and Boltz-2's ligand, after superposition |
-| `nearest_pose` / `nearest_distance` | the *closest* pose in that pocket, and how close |
-| `superposition_rmsd` / `n_superposed` | how well the two frames were aligned, and on how many residues |
-| `same_site` | `centroid_distance ≤ --max-distance` (default **6 Å**, exploratory) |
+| `centroid_distance` | Å between *that* pose and Boltz-2's ligand, after superposition |
+| `top_pose` / `top_distance` | the closest of the top `--top-poses` by score (default **3**) |
+| `nearest_pose` / `nearest_distance` | the closest pose in the pocket at *any* rank — a diagnostic, not evidence |
+| `superposition_rmsd` | how well the two frames were aligned. **Read this first** |
+| `n_core` / `n_superposed` | residues in the final fit, and residues available |
+| `same_site` | `top_distance ≤ --max-distance` (default **6 Å**, exploratory) |
+
+`same_site` keys on `top_distance`, not `centroid_distance`. CHEMPLP's
+ranking *within* a pocket is not authoritative — the runner-up is often a
+fraction of a unit behind — so the fair question is whether Boltz-2 agreed
+with any placement PLANTS liked, not with the single one it ranked first.
+`--top-poses 1` restores the strict reading.
 
 6 Å is deliberately loose. A drug-sized ligand is itself 5–10 Å across, so
 centroids within 6 Å overlap substantially — but this is a threshold for
@@ -269,10 +277,32 @@ is far away but another pose in the same pocket is close, the two pipelines
 found the **same site and disagreed about which placement wins** — a different
 and much milder failure than landing on opposite ends of the protein.
 
-Read `superposition_rmsd` too. A bad alignment and a genuinely different site
-both produce a large distance, and only the RMSD tells them apart. The same
-numbering trap applies, for the same reason: `--models-root` supplies the
-reference frame CoBDock docked into.
+### Read `superposition_rmsd` before anything else
+
+A bad alignment and a genuinely different site both produce a large distance,
+and only the RMSD tells them apart. If the median RMSD is of the same order as
+the median distance, the alignment *is* the result and the distances mean
+nothing. The run says so on stderr above 5 Å.
+
+This is not hypothetical here. These are **full-length** AlphaFold models:
+19–44% of their residues sit below pLDDT 70, and ALK (1620 residues) is 44%.
+Those tails and linkers are placed arbitrarily by AlphaFold and differently by
+Boltz-2, and in a global least-squares fit they outvote the folded core —
+dragging the ligand with it and reporting a site disagreement that is really
+an alignment failure.
+
+So the superposition is **local**: only residues within `--radius` (default
+20 Å) of the pocket take part, followed by outlier rejection on what remains.
+The alignment uses backbone only, so the ligand is still free to land
+somewhere else — it is not assumed into place. `--radius 0` restores the
+global fit, which is mainly useful for seeing how bad it was.
+
+`n_core` is the guard against self-flattery: trimming always lowers RMSD, so
+the refinement never cuts past 40% of where it started, and reports what it
+kept.
+
+The numbering trap applies here for the same reason as above: `--models-root`
+supplies the reference frame CoBDock docked into.
 
 
 ## Agreement categories

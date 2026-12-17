@@ -472,3 +472,130 @@ class StructureResolver:
             f"Recorded paths such as:\n{examples}\n"
             f"were not found as given, nor under any of:\n{roots}"
         )
+
+
+# ---------------------------------------------------------------------------
+# Superposing where it matters
+# ---------------------------------------------------------------------------
+
+# A global fit over every CA is the wrong objective for this question. These
+# are full-length AlphaFold models: 19-44% of their residues sit below pLDDT
+# 70, and those tails and linkers are placed arbitrarily by AlphaFold and
+# differently by Boltz-2. They dominate a least-squares fit, drag the folded
+# core out of register, and carry the ligand with it.
+DEFAULT_LOCAL_RADIUS = 20.0
+
+# Enough residues for a stable three-dimensional fit with room to spare.
+MIN_CORE = 12
+
+OUTLIER_PASSES = 5
+
+# A fit good enough to stop refining: at this RMSD the two backbones are in
+# register and anything still deviating is real.
+OUTLIER_FLOOR = 2.0
+
+# Each pass keeps this share of the pairs, worst dropped. A cutoff scaled by
+# the current RMSD cannot recover from a bad start -- when the fit is wrecked
+# the cutoff is wrecked with it and nothing is ever dropped -- so the
+# schedule shrinks regardless of how bad the fit is.
+TRIM_FRACTION = 0.7
+
+# ...but never below this share of where it started. Trimming always lowers
+# RMSD, so without a floor the refinement reports a flattering number from a
+# handful of residues.
+KEEP_FRACTION_FLOOR = 0.4
+
+
+def _kabsch(P: np.ndarray, Q: np.ndarray) -> tuple[np.ndarray, np.ndarray, float]:
+    p_centre, q_centre = P.mean(axis=0), Q.mean(axis=0)
+    P0, Q0 = P - p_centre, Q - q_centre
+    U, _, Vt = np.linalg.svd(P0.T @ Q0)
+    d = np.sign(np.linalg.det(Vt.T @ U.T))
+    rotation = (Vt.T @ np.diag([1.0, 1.0, d]) @ U.T).T
+    translation = q_centre - p_centre @ rotation
+    rmsd = float(np.sqrt(np.mean(np.sum((P0 @ rotation - Q0) ** 2, axis=1))))
+    return rotation, translation, rmsd
+
+
+def superpose_local(
+    mobile: dict[tuple[str, int], np.ndarray],
+    target: dict[tuple[str, int], np.ndarray],
+    mapping: list[int] | None = None,
+    centre=None,
+    radius: float = DEFAULT_LOCAL_RADIUS,
+    passes: int = OUTLIER_PASSES,
+) -> tuple[np.ndarray, np.ndarray, float, int, int]:
+    """Superpose on the rigid core, near *centre* when one is given.
+
+    Returns ``(rotation, translation, rmsd, n_core, n_shared)``, applied as
+    ``xyz @ rotation + translation``.
+
+    Two corrections to a plain global fit:
+
+    *Locality.* When a pocket centre is known, only residues whose target CA
+    lies within *radius* of it take part. The question is where the ligand
+    sits relative to the pocket, so the frame that matters is the local one;
+    a domain 80 A away contributes nothing but leverage. The alignment uses
+    backbone only, so the ligand is still free to land somewhere else -- it
+    is not assumed into place.
+
+    *Outlier rejection.* The worst-fitting pairs are dropped and the fit
+    repeated, which removes whatever disorder survived the radius without
+    needing pLDDT. The schedule shrinks by a fixed share rather than by a
+    multiple of the current RMSD, because a wrecked fit produces a wrecked
+    cutoff that discards nothing; it stops at ``OUTLIER_FLOOR`` and never
+    trims past ``KEEP_FRACTION_FLOOR`` of where it started.
+
+    If locality leaves too few residues the radius is doubled once, then
+    abandoned for the global set, so a small or oddly placed pocket degrades
+    rather than failing.
+    """
+    if mapping is not None:
+        mobile = {
+            (chain, mapping[num - 1]): xyz
+            for (chain, num), xyz in mobile.items()
+            if 1 <= num <= len(mapping)
+        }
+
+    mobile_by_num = {num: xyz for (_, num), xyz in mobile.items()}
+    target_by_num = {num: xyz for (_, num), xyz in target.items()}
+    shared = sorted(set(mobile_by_num) & set(target_by_num))
+    if len(shared) < 3:
+        raise StructureError(
+            f"only {len(shared)} shared CA atoms; cannot superpose"
+        )
+
+    selected = shared
+    if centre is not None:
+        centre = np.asarray(centre, dtype=float)
+        if centre.shape == (3,) and np.all(np.isfinite(centre)):
+            for attempt_radius in (radius, radius * 2):
+                near = [
+                    n for n in shared
+                    if np.linalg.norm(target_by_num[n] - centre) <= attempt_radius
+                ]
+                if len(near) >= MIN_CORE:
+                    selected = near
+                    break
+
+    n_shared = len(shared)
+    P = np.vstack([mobile_by_num[n] for n in selected])
+    Q = np.vstack([target_by_num[n] for n in selected])
+    rotation, translation, rmsd = _kabsch(P, Q)
+
+    floor_count = max(MIN_CORE, int(round(KEEP_FRACTION_FLOOR * len(P))))
+    for _ in range(passes):
+        if rmsd <= OUTLIER_FLOOR:
+            break
+        deviations = np.linalg.norm(P @ rotation + translation - Q, axis=1)
+        k = max(floor_count, int(round(TRIM_FRACTION * len(P))))
+        if k >= len(P):
+            break
+        threshold = float(np.partition(deviations, k - 1)[k - 1])
+        keep = deviations <= max(OUTLIER_FLOOR, threshold)
+        if keep.all() or int(keep.sum()) < MIN_CORE:
+            break
+        P, Q = P[keep], Q[keep]
+        rotation, translation, rmsd = _kabsch(P, Q)
+
+    return rotation, translation, rmsd, len(P), n_shared

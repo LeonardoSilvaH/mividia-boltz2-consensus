@@ -294,3 +294,117 @@ class TestStructureResolver:
         other.write_text("x")
         assert resolve("extra/model_1.cif") == other
         assert resolve("out/KRAS/model_0.cif") == target
+
+
+# ---------------------------------------------------------------------------
+# Superposing on the core rather than the whole chain
+# ---------------------------------------------------------------------------
+
+class TestLocalSuperposition:
+    """Full-length AlphaFold models carry disordered tails.
+
+    19-44% of residues in this dataset sit below pLDDT 70. AlphaFold and
+    Boltz-2 place those arbitrarily and differently, and in a global
+    least-squares fit they outvote the folded core -- which drags the
+    ligand with it and reports a site disagreement that is really an
+    alignment failure.
+    """
+
+    @staticmethod
+    def chains():
+        import numpy as np
+
+        rng = np.random.default_rng(11)
+        # A compact core, then a tail that wanders off.
+        core = rng.normal(scale=8.0, size=(60, 3))
+        tail = np.array([[60.0 + 3 * i, 0.0, 0.0] for i in range(40)])
+        target = {("A", i + 1): xyz for i, xyz in enumerate(np.vstack([core, tail]))}
+
+        theta = 0.9
+        rotation = np.array([
+            [np.cos(theta), -np.sin(theta), 0.0],
+            [np.sin(theta), np.cos(theta), 0.0],
+            [0.0, 0.0, 1.0],
+        ])
+        translation = np.array([15.0, -4.0, 6.0])
+
+        mobile = {}
+        for i, xyz in enumerate(core):
+            mobile[("A", i + 1)] = xyz @ rotation + translation
+        # The same tail, placed somewhere else entirely -- as a second fold
+        # of a disordered region genuinely is.
+        for i, xyz in enumerate(rng.normal(scale=40.0, size=(40, 3))):
+            mobile[("A", 61 + i)] = xyz
+
+        return mobile, target, core, rotation, translation
+
+    def test_a_global_fit_is_wrecked_by_the_tail(self):
+        from consensus.sites import superpose
+
+        mobile, target, _, _, _ = self.chains()
+        _, _, rmsd = superpose(mobile, target)
+        assert rmsd > 10.0, "the failure this exists to fix"
+
+    def test_a_local_fit_recovers_the_core(self):
+        import numpy as np
+
+        from consensus.sites import superpose_local
+
+        mobile, target, core, _, _ = self.chains()
+        _, _, rmsd, n_core, n_shared = superpose_local(
+            mobile, target, centre=core.mean(axis=0), radius=20.0
+        )
+        assert rmsd < 0.5
+        assert n_core >= 12
+        assert n_shared == 100
+
+    def test_the_recovered_transform_moves_a_ligand_correctly(self):
+        import numpy as np
+
+        from consensus.sites import superpose_local
+
+        mobile, target, core, rotation, translation = self.chains()
+        # A ligand sitting in the core, expressed in the mobile frame.
+        ligand_in_target = core.mean(axis=0) + np.array([2.0, 1.0, -1.0])
+        ligand_in_mobile = ligand_in_target @ rotation + translation
+
+        fitted_rotation, fitted_translation, _, _, _ = superpose_local(
+            mobile, target, centre=core.mean(axis=0), radius=20.0
+        )
+        moved = ligand_in_mobile @ fitted_rotation + fitted_translation
+        assert np.linalg.norm(moved - ligand_in_target) < 0.5
+
+    def test_outlier_rejection_alone_also_sheds_the_tail(self):
+        """No pocket centre known: the refinement still has to work."""
+        from consensus.sites import MIN_CORE, superpose_local
+
+        mobile, target, _, _, _ = self.chains()
+        _, _, rmsd, n_core, _ = superpose_local(mobile, target, centre=None)
+        assert rmsd < 1.0
+        assert n_core >= MIN_CORE
+        # It shed the tail rather than trimming its way to a flattering
+        # number on a handful of residues.
+        assert n_core >= 40
+
+    def test_a_radius_that_finds_nobody_falls_back_rather_than_failing(self):
+        import numpy as np
+
+        from consensus.sites import superpose_local
+
+        mobile, target, _, _, _ = self.chains()
+        _, _, rmsd, n_core, _ = superpose_local(
+            mobile, target, centre=np.array([900.0, 900.0, 900.0]), radius=1.0
+        )
+        assert n_core >= 12
+        assert np.isfinite(rmsd)
+
+    def test_too_few_shared_residues_is_an_error_not_a_guess(self):
+        import numpy as np
+        import pytest
+
+        from consensus.sites import StructureError, superpose_local
+
+        with pytest.raises(StructureError):
+            superpose_local(
+                {("A", 1): np.zeros(3)}, {("A", 1): np.zeros(3)}
+            )
