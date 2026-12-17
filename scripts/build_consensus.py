@@ -34,6 +34,86 @@ from consensus.build import DEFAULT_PLANTS_EPS, DEFAULT_PRED_EPS  # noqa: E402
 from consensus.stats import agreement_counts  # noqa: E402
 
 
+# Each input, and what has to have happened for it to exist. A missing file
+# here is almost always "that pipeline has not been run on this machine yet"
+# rather than a typo, and the two look identical in a FileNotFoundError.
+PRODUCED_BY = {
+    "mividia": (
+        "MIVIDIA docking_summary.csv",
+        "MIVIDIA-project: python Scripts/03_compute_delta_scores.py\n"
+        "      which needs 01_align_structures.py and 02_match_pockets.py first,\n"
+        "      and those need a CoBDock results folder ($MIVIDIA_RESULTS).",
+    ),
+    "boltz2": (
+        "boltz2 deltas.csv",
+        "boltz2-mutation-screening: python boltz2/collect_results.py\n"
+        "      which needs a completed GPU run (bash boltz2/run_boltz.sh).",
+    ),
+    "matched": (
+        "MIVIDIA 02_matched_pockets.csv",
+        "MIVIDIA-project: python Scripts/02_match_pockets.py",
+    ),
+    "ligand_atoms": (
+        "ligand atom counts",
+        "this repository: python scripts/annotate_ligands.py",
+    ),
+}
+
+# Neither pipeline commits its outputs -- MIVIDIA gitignores the CoBDock
+# result folders, boltz2 gitignores boltz2_work/ and boltz2_out/. So cloning
+# both repositories onto a new machine never brings the inputs this script
+# needs, which is the single most likely reason to land here.
+NOT_IN_GIT = """
+Note: neither pipeline keeps its outputs in git (MIVIDIA gitignores the
+CoBDock result folders; boltz2 gitignores boltz2_work/ and boltz2_out/), so a
+fresh clone never carries them. They have to be produced on this machine or
+copied to it.
+
+MIVIDIA's steps 02 and 03 read only four files out of the CoBDock folder:
+
+    pocket_locations/top_3_pockets.json
+    pocket_locations/pose_data.json
+    docking/fpocket_data.json
+    docking/p2rank_data.json
+
+That is about 10 MB, against ~7 GB for the whole folder -- so copying just
+those four is usually the fastest way to get the pipeline running here:
+
+    rsync -av --relative \\
+      <source>/./pocket_locations/top_3_pockets.json \\
+      <source>/./pocket_locations/pose_data.json \\
+      <source>/./docking/fpocket_data.json \\
+      <source>/./docking/p2rank_data.json \\
+      <dest>/cobdock_results/
+
+then point MIVIDIA at it:  export MIVIDIA_RESULTS=<dest>/cobdock_results
+"""
+
+
+def check_inputs(args) -> str:
+    """Report every missing input at once, with what produces each.
+
+    Checked up front rather than on open, so one run tells you everything
+    that is missing instead of one file per attempt.
+    """
+    problems = []
+    for name, (label, producer) in PRODUCED_BY.items():
+        path = getattr(args, name, None)
+        if path is None or path.exists():
+            continue
+        problems.append(f"  {label}\n    not found: {path}\n    produced by: {producer}")
+
+    if not problems:
+        return ""
+
+    return (
+        "ERROR: missing input file(s).\n\n"
+        + "\n\n".join(problems)
+        + "\n"
+        + NOT_IN_GIT
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description=__doc__,
@@ -56,6 +136,10 @@ def main() -> int:
                         help="below this, a Δ log10(IC50) is called neutral "
                              f"(default {DEFAULT_PRED_EPS})")
     args = parser.parse_args()
+
+    if missing := check_inputs(args):
+        print(missing, file=sys.stderr)
+        return 2
 
     mividia = load_mividia(args.mividia)
     boltz2 = load_boltz2(args.boltz2)
