@@ -42,6 +42,7 @@ from consensus.keys import normalize_drug, normalize_gene, normalize_variant  # 
 from consensus.sites import (  # noqa: E402
     DEFAULT_CUTOFF,
     StructureError,
+    StructureResolver,
     centre_distance,
     contact_residues,
     numbering_from_model,
@@ -151,6 +152,8 @@ def main() -> int:
     numbering_cache: dict[tuple[str, str], list[int] | None] = {}
     frame_cache: dict[tuple[str, str], dict] = {}
 
+    resolve = StructureResolver(args.results)
+
     rows, skipped = [], {}
 
     for _, result in results.iterrows():
@@ -160,8 +163,8 @@ def main() -> int:
             continue
         drug = normalize_drug(result["drug"])
 
-        model_path = result.get("model")
-        if not isinstance(model_path, str) or not Path(model_path).exists():
+        model_path = resolve(result.get("model"))
+        if model_path is None:
             skipped["no predicted structure"] = skipped.get(
                 "no predicted structure", 0) + 1
             continue
@@ -196,7 +199,7 @@ def main() -> int:
             continue
 
         try:
-            predicted = read_structure(Path(model_path))
+            predicted = read_structure(model_path)
             boltz_residues = renumber(
                 contact_residues(predicted, args.cutoff), mapping
             )

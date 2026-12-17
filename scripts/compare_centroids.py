@@ -47,6 +47,7 @@ from consensus.poses import (  # noqa: E402
 )
 from consensus.sites import (  # noqa: E402
     StructureError,
+    StructureResolver,
     numbering_from_model,
     read_structure,
     superpose,
@@ -137,6 +138,7 @@ def main() -> int:
         raise SystemExit(str(error))
 
     ranks = mutant_pocket_ranks(args.matched)
+    resolve = StructureResolver(args.results)
 
     frame_cache: dict[tuple[str, str], tuple] = {}
     rows, skipped = [], {}
@@ -162,8 +164,8 @@ def main() -> int:
             skip("pocket absent from pose_data.json")
             continue
 
-        model_path = result.get("model")
-        if not isinstance(model_path, str) or not Path(model_path).exists():
+        model_path = resolve(result.get("model"))
+        if model_path is None:
             skip("no predicted structure")
             continue
 
@@ -187,7 +189,7 @@ def main() -> int:
             continue
 
         try:
-            predicted = read_structure(Path(model_path))
+            predicted = read_structure(model_path)
         except StructureError:
             skip("unreadable predicted structure")
             continue
@@ -239,6 +241,8 @@ def main() -> int:
         print("No pair could be compared.", file=sys.stderr)
         for reason, count in sorted(skipped.items(), key=lambda kv: -kv[1]):
             print(f"  {count:>6}  {reason}", file=sys.stderr)
+        if skipped.get("no predicted structure") and resolve.misses:
+            print(resolve.explain(), file=sys.stderr)
         return 1
 
     out = pd.DataFrame(rows).sort_values(["gene", "mutation", "drug"])

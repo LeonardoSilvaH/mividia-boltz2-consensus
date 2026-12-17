@@ -396,3 +396,79 @@ def centre_distance(point: np.ndarray | None, centre) -> float:
     if centre.shape != (3,) or not np.all(np.isfinite(centre)):
         return float("nan")
     return float(math.dist(point.tolist(), centre.tolist()))
+
+
+# ---------------------------------------------------------------------------
+# Finding the files a CSV points at
+# ---------------------------------------------------------------------------
+
+class StructureResolver:
+    """Locate a structure file whose path was recorded somewhere else.
+
+    ``collect_results.py`` writes the ``model`` column relative to wherever
+    it ran, so the same results.csv resolves differently depending on the
+    caller's working directory -- and a path that does not resolve looks
+    exactly like a prediction that was never made. That failure is silent
+    and total: every row is skipped and the run reports no overlap at all.
+
+    So a recorded path is tried as given, then re-rooted: each directory
+    from the results file outwards is tried as a base, against progressively
+    shorter suffixes of the recorded path. Longest suffix wins, so the most
+    specific match is taken and a bare filename is the last resort. This
+    covers relative paths, absolute paths recorded on another machine, and a
+    tree that has since moved.
+    """
+
+    def __init__(self, anchor: Path, max_roots: int = 4) -> None:
+        anchor = Path(anchor).resolve()
+        base = anchor.parent if anchor.is_file() or anchor.suffix else anchor
+        self.roots = [base] + list(base.parents)[:max_roots]
+        self._hint: tuple[int, int] | None = None
+        self.misses: list[str] = []
+
+    @staticmethod
+    def _suffixes(recorded: Path) -> list[tuple[str, ...]]:
+        parts = recorded.parts
+        if recorded.is_absolute():
+            parts = parts[1:]
+        return [parts[i:] for i in range(len(parts))]
+
+    def __call__(self, recorded) -> Path | None:
+        if not isinstance(recorded, str) or not recorded.strip():
+            return None
+        candidate = Path(recorded)
+        if candidate.exists():
+            return candidate
+
+        suffixes = self._suffixes(candidate)
+        if not suffixes:
+            return None
+
+        # The whole table almost always shares one layout, so try the
+        # combination that worked last time before searching again.
+        if self._hint is not None:
+            root_index, depth = self._hint
+            if root_index < len(self.roots) and depth < len(suffixes):
+                trial = self.roots[root_index].joinpath(*suffixes[depth])
+                if trial.exists():
+                    return trial
+
+        for root_index, root in enumerate(self.roots):
+            for depth, suffix in enumerate(suffixes):
+                trial = root.joinpath(*suffix)
+                if trial.exists():
+                    self._hint = (root_index, depth)
+                    return trial
+
+        if len(self.misses) < 3:
+            self.misses.append(recorded)
+        return None
+
+    def explain(self) -> str:
+        """What was tried, for an error message worth reading."""
+        roots = "\n".join(f"    {root}" for root in self.roots)
+        examples = "\n".join(f"    {miss}" for miss in self.misses)
+        return (
+            f"Recorded paths such as:\n{examples}\n"
+            f"were not found as given, nor under any of:\n{roots}"
+        )

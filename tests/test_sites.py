@@ -220,3 +220,77 @@ def test_centre_distance_handles_missing_values():
     assert math.isnan(centre_distance(np.zeros(3), None))
     assert math.isnan(centre_distance(np.zeros(3), np.array([np.nan] * 3)))
     assert centre_distance(np.array([3.0, 4.0, 0.0]), np.zeros(3)) == pytest.approx(5.0)
+
+
+# ---------------------------------------------------------------------------
+# Finding the structures a results.csv points at
+# ---------------------------------------------------------------------------
+
+class TestStructureResolver:
+    """A path that does not resolve looks exactly like a missing prediction.
+
+    collect_results.py records the model column relative to wherever it ran,
+    so the same results.csv resolves differently per caller. When it fails it
+    fails for every row at once, and the run reports no site agreement rather
+    than reporting that it could not find anything.
+    """
+
+    @staticmethod
+    def tree(tmp_path):
+        from consensus.sites import StructureResolver
+
+        (tmp_path / "work").mkdir()
+        results = tmp_path / "work" / "results.csv"
+        results.write_text("job,model\n")
+        target = tmp_path / "out" / "KRAS" / "model_0.cif"
+        target.parent.mkdir(parents=True)
+        target.write_text("x")
+        return StructureResolver(results), target
+
+    def test_a_path_recorded_above_the_results_file_is_found(self, tmp_path):
+        """The real case: 'boltz2_out/...' written from the repo root."""
+        resolve, target = self.tree(tmp_path)
+        assert resolve("out/KRAS/model_0.cif") == target
+
+    def test_an_absolute_path_from_another_machine_is_re_rooted(self, tmp_path):
+        resolve, target = self.tree(tmp_path)
+        assert resolve("/somewhere/else/out/KRAS/model_0.cif") == target
+
+    def test_an_existing_path_is_taken_as_given(self, tmp_path):
+        resolve, target = self.tree(tmp_path)
+        assert resolve(str(target)) == target
+
+    def test_a_genuinely_missing_structure_is_still_missing(self, tmp_path):
+        resolve, _ = self.tree(tmp_path)
+        assert resolve("out/KRAS/never_predicted.cif") is None
+
+    def test_a_blank_or_absent_model_column_is_not_a_path(self, tmp_path):
+        resolve, _ = self.tree(tmp_path)
+        assert resolve("") is None
+        assert resolve(None) is None
+        assert resolve(float("nan")) is None
+
+    def test_the_longest_matching_suffix_wins(self, tmp_path):
+        """A bare filename is the last resort, never the first match."""
+        resolve, target = self.tree(tmp_path)
+        decoy = tmp_path / "model_0.cif"
+        decoy.write_text("wrong one")
+        assert resolve("out/KRAS/model_0.cif") == target
+
+    def test_what_was_tried_is_reportable(self, tmp_path):
+        resolve, _ = self.tree(tmp_path)
+        resolve("out/KRAS/never_predicted.cif")
+        explanation = resolve.explain()
+        assert "never_predicted.cif" in explanation
+        assert str(tmp_path) in explanation
+
+    def test_the_hint_does_not_outlive_its_usefulness(self, tmp_path):
+        """One layout is cached, but a row with another still resolves."""
+        resolve, target = self.tree(tmp_path)
+        assert resolve("out/KRAS/model_0.cif") == target
+
+        other = tmp_path / "work" / "extra" / "model_1.cif"
+        other.parent.mkdir()
+        other.write_text("x")
+        assert resolve("extra/model_1.cif") == other
+        assert resolve("out/KRAS/model_0.cif") == target
