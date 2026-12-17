@@ -61,6 +61,34 @@ BOLTZ2_OPTIONAL = [
     "wt_confidence",
 ]
 
+# How to get from "every matched pocket" to one row per triple.
+#
+# This is not a formatting choice. Delta = mutant - WT, so a rule that picks
+# the pocket by one of those two terms selects on an arm of its own
+# difference, and the surviving delta is biased away from zero in that arm's
+# direction -- a winner's curse, with up to three candidate pockets per
+# triple. MIVIDIA's docking_summary.csv is built with "mutant-best", so its
+# deltas lean toward "the mutant binds more tightly" by construction.
+#
+# "wt-rank1" avoids this: the pocket detector's ranking is computed from the
+# structure before any docking, so it cannot know either score. "median" also
+# avoids it, by not optimising anything.
+SELECTIONS = {"wt-rank1", "mutant-best", "wt-best", "median", "as-is"}
+
+DEFAULT_SELECTION = "wt-rank1"
+
+SELECTION_NOTES = {
+    "wt-rank1": "the WT's top-ranked pocket (fpocket/p2rank), blind to both "
+                "docking scores -- unbiased",
+    "median":   "the pocket whose delta is the median for that triple -- "
+                "unbiased, but mixes sites",
+    "mutant-best": "the pocket where the MUTANT scored best; MIVIDIA's own "
+                   "rule, and BIASED toward 'mutant binds tighter'",
+    "wt-best":  "the pocket where the WILD TYPE scored best; the mirror "
+                "bias, toward 'mutant binds weaker'",
+    "as-is":    "no reduction; only valid for an already-unique table",
+}
+
 # MIVIDIA Analysis/02_matched_pockets/02_matched_pockets.csv, optional.
 # One row per WT pocket, so a triple appears several times; the outcome that
 # matters for the join is the best one the triple achieved.
@@ -84,16 +112,10 @@ def _keep(frame: pd.DataFrame, columns: list[str]) -> list[str]:
     return [c for c in columns if c in frame.columns]
 
 
-def load_mividia(path: Path) -> pd.DataFrame:
-    """Load MIVIDIA's ``docking_summary.csv``.
-
-    One row per (protein, drug, mutation): step 03 already reduced to the
-    best-scoring matched pocket. Only Matched pockets reach this file at all,
-    which is the point of the pipeline rather than a gap -- see
-    :func:`load_mividia_matched` to recover the pockets it dropped.
-    """
+def _normalize_mividia(path: Path) -> pd.DataFrame:
+    """Shared reader for both of step 03's tables."""
     frame = pd.read_csv(path)
-    _require(frame, MIVIDIA_REQUIRED, path, "MIVIDIA docking summary")
+    _require(frame, MIVIDIA_REQUIRED, path, "MIVIDIA scores")
 
     out = frame[_keep(frame, MIVIDIA_REQUIRED + MIVIDIA_OPTIONAL)].copy()
     out["gene"] = out["Protein"].map(normalize_gene)
@@ -123,9 +145,91 @@ def load_mividia(path: Path) -> pd.DataFrame:
             "Mut_PocketRank": "mut_pocket_rank",
         }
     )
+    return out
 
-    _check_unique(out, path, "MIVIDIA docking summary")
+
+def load_mividia(path: Path, selection: str = DEFAULT_SELECTION) -> pd.DataFrame:
+    """Load MIVIDIA scores, reduced to one row per (gene, mutation, drug).
+
+    Step 03 writes two tables and they are not interchangeable:
+
+    ``matched_pockets_scored.csv``
+        every matched pocket, so a triple appears once per surviving pocket.
+    ``docking_summary.csv``
+        one row per triple, already reduced -- by the pocket where the
+        **mutant** scored best.
+
+    That reduction is a selection on one arm of the difference it feeds, so
+    it is not neutral; see :data:`SELECTION_NOTES`. Pass the full table and a
+    *selection* to choose a different rule. A file that is already unique per
+    triple is returned untouched whatever *selection* says, because the
+    choice was made before this repository saw it.
+    """
+    if selection not in SELECTIONS:
+        raise ValueError(
+            f"unknown pocket selection {selection!r}; "
+            f"choose from {', '.join(sorted(SELECTIONS))}"
+        )
+
+    out = _normalize_mividia(path)
+    out["n_matched_pockets"] = out.groupby(KEY)["delta_plants"].transform("size")
+
+    if selection != "as-is" and out.duplicated(subset=KEY).any():
+        out = _reduce_pockets(out, selection)
+
+    _check_unique(out, path, "MIVIDIA scores")
     return out.set_index(KEY).sort_index()
+
+
+def _reduce_pockets(out: pd.DataFrame, selection: str) -> pd.DataFrame:
+    """Pick one pocket per triple. Every rule returns a real row, never a
+    blend, so the pocket columns keep describing an actual pocket."""
+    if selection == "mutant-best":
+        ordered = out.sort_values("mut_plants")
+
+    elif selection == "wt-best":
+        ordered = out.sort_values("wt_plants")
+
+    elif selection == "wt-rank1":
+        # The pocket detector's own ranking (fpocket / p2rank confidence),
+        # which knows nothing about either docking score.
+        by = ["wt_pocket_rank"]
+        ascending = [True]
+        if "residue_overlap" in out.columns:
+            by.append("residue_overlap")
+            ascending.append(False)
+        ordered = out.sort_values(by, ascending=ascending)
+
+    elif selection == "median":
+        middle = out.groupby(KEY)["delta_plants"].transform("median")
+        ordered = out.assign(
+            _distance=(out["delta_plants"] - middle).abs()
+        ).sort_values("_distance")
+
+    else:  # pragma: no cover -- guarded by the caller
+        raise ValueError(selection)
+
+    reduced = ordered.groupby(KEY, as_index=False).first()
+    return reduced.drop(columns=[c for c in ("_distance",) if c in reduced])
+
+
+def load_mividia_per_pocket(path: Path) -> pd.DataFrame:
+    """Every matched pocket, keyed by (gene, mutation, drug, wt_pocket_rank).
+
+    A different grain from the joined table: boltz2 has one number per
+    triple, so this view broadcasts it across that triple's pockets. Useful
+    for asking "does the co-folding delta match *any* matched pocket", and
+    for seeing how much the answer depends on which pocket is chosen.
+    """
+    out = _normalize_mividia(path)
+    if "wt_pocket_rank" not in out.columns:
+        raise SchemaError(
+            f"{path} has no WT_PocketRank, so it cannot be read per pocket. "
+            "This is probably docking_summary.csv; pass "
+            "matched_pockets_scored.csv instead."
+        )
+    out["n_matched_pockets"] = out.groupby(KEY)["delta_plants"].transform("size")
+    return out.set_index(KEY + ["wt_pocket_rank"]).sort_index()
 
 
 def load_boltz2(path: Path) -> pd.DataFrame:

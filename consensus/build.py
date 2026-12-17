@@ -239,3 +239,46 @@ def comparable_mask(frame: pd.DataFrame) -> pd.Series:
     if "comparable" not in frame.columns:
         return pd.Series(True, index=frame.index, dtype=bool)
     return frame["comparable"].fillna(False).astype(bool)
+
+
+def build_per_pocket(
+    per_pocket: pd.DataFrame,
+    boltz2: pd.DataFrame,
+    thresholds: Thresholds | None = None,
+) -> pd.DataFrame:
+    """Join at the pocket grain, one row per matched pocket.
+
+    boltz2 has a single number per triple and no notion of a pocket, so its
+    delta is broadcast across that triple's pockets. The comparison is
+    therefore asymmetric by construction and is here to answer a narrower
+    question than the main table: how much does the agreement depend on
+    which pocket was chosen?
+
+    A triple whose pockets disagree with each other about the direction is
+    one where no single-pocket summary can be trusted, whichever rule
+    produced it.
+    """
+    thresholds = thresholds or Thresholds()
+
+    merged = per_pocket.reset_index().merge(
+        boltz2.reset_index(), on=KEY, how="left"
+    )
+    merged["dir_plants"] = _direction(merged["delta_plants"], thresholds.plants_eps)
+    merged["dir_pred"] = _direction(merged["delta_pred"], thresholds.pred_eps)
+    merged["pocket_outcome"] = "Matched"
+    merged["agreement"] = merged.apply(classify, axis=1)
+    merged["suspect_model"] = [
+        suspect_reason(g, m) for g, m in zip(merged["gene"], merged["mutation"])
+    ]
+
+    # Does this triple's own pockets agree on a direction? Computed over the
+    # pockets that called one, so a single neutral pocket cannot make a
+    # consistent triple look split.
+    called = merged[merged["dir_plants"].isin([TIGHTER, WEAKER])]
+    spread = called.groupby(KEY)["dir_plants"].nunique()
+    merged["pocket_directions"] = (
+        merged.set_index(KEY).index.map(spread).to_numpy()
+    )
+    merged["pockets_disagree"] = merged["pocket_directions"] > 1
+
+    return merged.sort_values(KEY + ["wt_pocket_rank"]).reset_index(drop=True)

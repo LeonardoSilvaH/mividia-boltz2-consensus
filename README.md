@@ -64,11 +64,15 @@ optional ligand annotation step.
 
 ```bash
 python scripts/build_consensus.py \
-    --mividia ../MIVIDIA-project/Analysis/03_compute_delta_scores/docking_summary.csv \
+    --mividia ../MIVIDIA-project/Analysis/03_compute_delta_scores/matched_pockets_scored.csv \
     --boltz2  ../boltz2-mutation-screening/boltz2_work/deltas.csv \
     --matched ../MIVIDIA-project/Analysis/02_matched_pockets/02_matched_pockets.csv \
     --out     Results
 ```
+
+Pass **`matched_pockets_scored.csv`**, not `docking_summary.csv` — see
+[Which pocket represents a pair](#which-pocket-represents-a-pair). Both work,
+but only the first leaves the choice open.
 
 `--matched` is optional but strongly worth passing: without it, a pair MIVIDIA
 declined to score is merely absent. With it, the same pair is labelled
@@ -77,6 +81,58 @@ result.
 
 It exits non-zero if the two tables share no pairs at all, because that is a
 key mismatch rather than a scientific finding.
+
+### Which pocket represents a pair
+
+MIVIDIA's step 03 writes **two** tables, and they are not interchangeable:
+
+| file | grain |
+|---|---|
+| `matched_pockets_scored.csv` | every matched pocket — a pair appears once per surviving pocket |
+| `docking_summary.csv` | one row per pair, already reduced |
+
+The reduction in `docking_summary.csv` is:
+
+```python
+scored_df.sort_values("Mut_BestDockingScore").groupby([...]).first()
+```
+
+— the pocket where **the mutant scored best**. Since Δ = mutant − WT, that
+selects on one arm of its own difference, with up to three candidate pockets
+per pair. The surviving Δ is pulled toward "the mutant binds more tightly" by
+construction. It's a winner's curse, not a bug, but it is not neutral either.
+
+`--pocket-selection` chooses the rule when you pass the full table:
+
+| rule | picks | bias |
+|---|---|---|
+| **`wt-rank1`** (default) | the WT's top-ranked pocket, from fpocket/p2rank | **none** — the detector ranks structures before any docking, so it cannot see either score |
+| `median` | the pocket whose Δ is that pair's median | none — optimises nothing |
+| `mutant-best` | MIVIDIA's own rule | toward *tighter* |
+| `wt-best` | the WT's best-scoring pocket | toward *weaker* (the mirror) |
+| `as-is` | no reduction; only for an already-unique file | — |
+
+How much does it matter? On the test fixture, one pair has pockets at
+Δ = −7.7, +3.1 and −24.1. `mutant-best` reports **−24.1**; `wt-rank1` reports
+**−7.7**. Same pair, same file, a threefold difference in the headline
+number — and in that run it moved a pair from `agree_weaker` to `disagree`.
+
+A file that is already unique per pair is passed through untouched whatever
+`--pocket-selection` says. The choice was made upstream and this repository
+will not silently re-make it — but it does say so on stdout.
+
+### All pockets, not just the chosen one
+
+When the full table is supplied, `Results/consensus_per_pocket.csv` is written
+alongside: one row per matched pocket, with boltz2's single Δ broadcast across
+that pair's pockets. Deliberately asymmetric — co-folding has no notion of a
+pocket — and it answers a narrower question: *how much did the selection rule
+decide?*
+
+Its `pockets_disagree` column flags pairs whose own pockets point in opposite
+directions. For those, **no single-pocket Δ represents the pair at all**,
+whichever rule picked it, and the main table's row should be read as one site
+out of several rather than as that pair's answer.
 
 **2. Analyse.**
 

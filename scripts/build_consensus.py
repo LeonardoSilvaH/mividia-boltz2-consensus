@@ -22,14 +22,19 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from consensus import (  # noqa: E402
+    DEFAULT_SELECTION,
+    SELECTION_NOTES,
+    SELECTIONS,
     Thresholds,
     build,
     load_boltz2,
     load_ligand_atoms,
     load_mividia,
     load_mividia_matched,
+    load_mividia_per_pocket,
     order_columns,
 )
+from consensus.build import build_per_pocket  # noqa: E402
 from consensus.build import DEFAULT_PLANTS_EPS, DEFAULT_PRED_EPS  # noqa: E402
 from consensus.stats import agreement_counts  # noqa: E402
 
@@ -129,6 +134,14 @@ def main() -> int:
     parser.add_argument("--ligand-atoms", type=Path,
                         help="ligand_atoms.csv from annotate_ligands.py")
     parser.add_argument("--out", type=Path, default=Path("Results"))
+    parser.add_argument(
+        "--pocket-selection", choices=sorted(SELECTIONS),
+        default=DEFAULT_SELECTION,
+        help="which matched pocket represents a pair, when the MIVIDIA file "
+             "holds more than one. Only applies to "
+             "matched_pockets_scored.csv; docking_summary.csv is already "
+             f"reduced. Default: {DEFAULT_SELECTION}",
+    )
     parser.add_argument("--plants-eps", type=float, default=DEFAULT_PLANTS_EPS,
                         help="below this, a Δ PLANTS score is called neutral "
                              f"(default {DEFAULT_PLANTS_EPS})")
@@ -141,7 +154,7 @@ def main() -> int:
         print(missing, file=sys.stderr)
         return 2
 
-    mividia = load_mividia(args.mividia)
+    mividia = load_mividia(args.mividia, selection=args.pocket_selection)
     boltz2 = load_boltz2(args.boltz2)
     matched = load_mividia_matched(args.matched) if args.matched else None
     atoms = load_ligand_atoms(args.ligand_atoms) if args.ligand_atoms else None
@@ -150,6 +163,21 @@ def main() -> int:
     print(f"boltz2  : {len(boltz2):>6} scored pairs   {args.boltz2}")
     if matched is not None:
         print(f"pockets : {len(matched):>6} pairs with an outcome")
+
+    # Say out loud which pocket each delta came from, because the choice
+    # moves the numbers and is invisible in the output otherwise.
+    multi = mividia["n_matched_pockets"] > 1
+    if multi.any():
+        print(f"\npocket  : {args.pocket_selection} -- "
+              f"{SELECTION_NOTES[args.pocket_selection]}")
+        print(f"          {int(multi.sum())} of {len(mividia)} pairs had more "
+              "than one matched pocket to choose from")
+    else:
+        print("\npocket  : one matched pocket per pair, so the selection "
+              "rule changes nothing here.")
+        print("          (if this is docking_summary.csv, the choice was "
+              "already made upstream by MIVIDIA's own 'mutant-best' rule;\n"
+              "           pass matched_pockets_scored.csv to choose here)")
 
     shared = mividia.index.intersection(boltz2.index)
     print(f"shared  : {len(shared):>6} pairs in both")
@@ -191,6 +219,32 @@ def main() -> int:
         print(f"\n{suspect} rows come from a mutant model qc_structures.py "
               "flags as not a clean single substitution; they are labelled in "
               "suspect_model and excluded from 'comparable'.")
+
+    # When every pocket was available, also keep the unreduced view, so the
+    # question "how much did the selection rule decide?" has an answer
+    # without rerunning anything.
+    if multi.any():
+        per_pocket = build_per_pocket(
+            load_mividia_per_pocket(args.mividia),
+            boltz2,
+            thresholds=Thresholds(
+                plants_eps=args.plants_eps, pred_eps=args.pred_eps
+            ),
+        )
+        pocket_path = args.out / "consensus_per_pocket.csv"
+        per_pocket.to_csv(pocket_path, index=False)
+        print(f"\nwrote {len(per_pocket)} pocket rows to {pocket_path}")
+
+        split = (
+            per_pocket.drop_duplicates(subset=["gene", "mutation", "drug"])
+            ["pockets_disagree"]
+            .fillna(False)
+        )
+        if split.any():
+            print(f"  {int(split.sum())} of {len(split)} pairs have matched "
+                  "pockets that point in OPPOSITE directions.")
+            print("  For those, no single-pocket delta represents the pair, "
+                  "whichever rule picked it.")
 
     return 0
 
