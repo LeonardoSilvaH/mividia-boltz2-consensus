@@ -34,12 +34,27 @@ TIGHTER = "tighter"
 WEAKER = "weaker"
 NEUTRAL = "neutral"
 
-# Deadbands. These are conventions, not derived constants: a delta smaller
-# than the run-to-run noise of its own pipeline should not be called a
-# direction. Both are overridable on the command line.
+# Deadbands: below these, a delta is not called a direction. Both are
+# overridable on the command line, because the right value is a property of
+# the run rather than of this code.
 #
-#   PLANTS scores for these complexes run roughly -40 to -90, so 1.0 unit is
-#   a small shift; 0.1 log10 units is about a 26% change in IC50.
+# PLANTS, measured from CoBDock's own pose_data.json across the two results
+# sets in MIVIDIA-project (11,400 poses, 1,140 pockets each):
+#
+#   total_score          -40 to -115, median -68
+#   |delta| median       7.8 (results_semifinal) / 3.8 (KRAS_MYC_results)
+#   eps = 1.0 silences   6.9%                    / 15.3%  of pairs
+#
+# So 1.0 is a light touch against a score that ranges over ~75 units -- it
+# removes only the smallest differences, and both runs agree it is well
+# inside the bulk of the distribution. Those deltas were taken by lining up
+# pocket *ids*, not by MIVIDIA's residue matching, so they size the scale;
+# they are not themselves a result.
+#
+# Boltz-2: 0.1 log10 units is a ~26% change in IC50 (10**0.1 = 1.26).
+#
+# Neither number is a noise floor in the strict sense -- that would need
+# replicate runs of the same complex, which neither pipeline currently does.
 DEFAULT_PLANTS_EPS = 1.0
 DEFAULT_PRED_EPS = 0.1
 

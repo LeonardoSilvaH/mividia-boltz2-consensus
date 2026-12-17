@@ -117,10 +117,28 @@ evidence; everything else records *why* a pair could not be compared.
 | `boltz2_only` | no MIVIDIA row, and no pocket file to explain it |
 | `mividia_only` | boltz2 has no prediction for the pair |
 
-The deadbands (`--plants-eps`, default 1.0; `--pred-eps`, default 0.1) are
-**conventions, not derived constants**: a delta below its pipeline's own noise
-should not be called a direction. Both are command-line flags because the
-right values are an empirical question this repository does not settle.
+The deadbands (`--plants-eps`, default 1.0; `--pred-eps`, default 0.1) set how
+small a delta has to be before it is called no direction at all.
+
+The PLANTS default is sized from CoBDock's own `pose_data.json` in
+MIVIDIA-project — 11,400 poses over 1,140 pockets in each of the two results
+sets:
+
+| | results_semifinal | KRAS_MYC_results |
+|---|---|---|
+| `total_score` range | −40 to −115, median −68 | same |
+| median \|Δ\| | 7.8 | 3.8 |
+| share `eps = 1.0` calls neutral | 6.9% | 15.3% |
+
+So 1.0 is a light touch against a score spanning ~75 units. Those deltas were
+taken by lining up pocket *ids* rather than by MIVIDIA's residue matching, so
+they size the scale — they are not themselves a result.
+
+`--pred-eps` of 0.1 log₁₀ units is a ~26% change in IC50.
+
+Neither is a noise floor in the strict sense: that would need replicate runs
+of the same complex, which neither pipeline currently does. Both stay
+command-line flags for that reason.
 
 ## What counts as evidence
 
