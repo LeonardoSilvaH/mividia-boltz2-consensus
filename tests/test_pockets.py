@@ -149,3 +149,54 @@ def test_boltz2_delta_is_broadcast_across_a_triples_pockets():
     # One co-folding number, three pockets -- the asymmetry is the point.
     assert rows["delta_pred"].nunique() == 1
     assert rows["delta_plants"].nunique() == 3
+
+
+# ---------------------------------------------------------------------------
+# Site agreement gating the evidence
+# ---------------------------------------------------------------------------
+
+def test_a_site_mismatch_removes_a_pair_from_the_evidence(tmp_path):
+    """Two deltas about different places are not evidence about each other."""
+    import pandas as pd
+
+    from consensus import build, load_site_overlap
+
+    sites = pd.DataFrame(
+        [
+            {"gene": "KRAS", "mutation": "KRAS-G12D", "drug": "Trametinib",
+             "overlap_coefficient": 0.93, "same_site": True},
+            {"gene": "KRAS", "mutation": "KRAS-G12C", "drug": "Trametinib",
+             "overlap_coefficient": 0.13, "same_site": False},
+        ]
+    )
+    path = tmp_path / "site_overlap.csv"
+    sites.to_csv(path, index=False)
+
+    frame = build(
+        load_mividia(ALL_POCKETS, selection="wt-rank1"),
+        load_boltz2(FIXTURES / "boltz2_deltas.csv"),
+        sites=load_site_overlap(path),
+    )
+
+    def row(mutation, drug):
+        hit = frame[(frame["mutation"] == mutation) & (frame["drug"] == drug)]
+        assert len(hit) == 1
+        return hit.iloc[0]
+
+    assert row("KRAS-G12D", "Trametinib")["comparable"]
+    assert not row("KRAS-G12C", "Trametinib")["comparable"]
+
+    # A pair with no site information is unknown, not excluded: absence of
+    # the check must not quietly shrink the evidence.
+    assert row("BRAF-V600E", "Dabrafenib")["comparable"]
+
+
+def test_without_site_data_nothing_is_excluded_for_it():
+    from consensus import build
+
+    frame = build(
+        load_mividia(ALL_POCKETS, selection="wt-rank1"),
+        load_boltz2(FIXTURES / "boltz2_deltas.csv"),
+    )
+    assert frame["same_site"].isna().all()
+    assert frame["comparable"].any()

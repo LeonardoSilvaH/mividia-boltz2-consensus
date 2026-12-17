@@ -127,6 +127,7 @@ def build(
     boltz2: pd.DataFrame,
     matched: pd.DataFrame | None = None,
     ligand_atoms: pd.DataFrame | None = None,
+    sites: pd.DataFrame | None = None,
     thresholds: Thresholds | None = None,
 ) -> pd.DataFrame:
     """Return the consensus table, one row per (gene, mutation, drug)."""
@@ -136,6 +137,8 @@ def build(
 
     if matched is not None:
         joined = joined.join(matched, how="left")
+    if sites is not None:
+        joined = joined.join(sites, how="left")
     if "pocket_outcome" not in joined.columns:
         joined["pocket_outcome"] = pd.NA
 
@@ -174,11 +177,19 @@ def build(
     # A row is only usable as evidence of agreement when both pipelines
     # answered, the model is not known-broken, and the affinity is not an
     # extrapolation. Everything else stays in the table, labelled.
+    if "same_site" not in frame.columns:
+        frame["same_site"] = pd.NA
+
     frame["comparable"] = (
         frame["delta_plants"].notna()
         & frame["delta_pred"].notna()
         & frame["suspect_model"].isna()
         & (frame["affinity_extrapolated"] != True)  # noqa: E712 -- NA-safe
+        # Two deltas about different places on the protein are not evidence
+        # about each other, however well they agree. Unknown (no site data
+        # supplied) is not the same as False and does not exclude a row --
+        # but once compare_sites.py has run, a mismatch does.
+        & (frame["same_site"] != False)  # noqa: E712 -- NA-safe
     )
 
     return frame.sort_values(KEY).reset_index(drop=True)
@@ -197,6 +208,10 @@ COLUMN_ORDER = [
     "dir_plants",
     "dir_pred",
     "pocket_outcome",
+    "same_site",
+    "site_overlap",
+    "site_shared_residues",
+    "ligand_centre_distance",
     "residue_overlap",
     "overlap_coefficient",
     "shared_residues",

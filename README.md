@@ -156,6 +156,82 @@ python scripts/annotate_ligands.py \
 
 then pass `--ligand-atoms Results/ligand_atoms.csv` to step 1.
 
+## Are the two even talking about the same site?
+
+This is the assumption everything else rests on, and nothing above checks it.
+MIVIDIA's Δ belongs to a **named pocket** with known residues. Boltz-2's Δ
+belongs to wherever the model happened to put the ligand — it reports one
+affinity for the complex and no site at all. Two numbers can agree beautifully
+about different places on the protein, and that agreement is worth nothing
+while looking exactly like the real thing.
+
+Boltz-2 does write the structure it predicted, so the site is recoverable: the
+protein residues its ligand actually touches.
+
+```bash
+python scripts/compare_sites.py \
+    --results         ../boltz2-mutation-screening/boltz2_work/results.csv \
+    --pocket-residues ../MIVIDIA-project/Analysis/02_matched_pockets/02_pocket_residues.csv \
+    --models-root     ../boltz2-mutation-screening/data/consolidated_projects \
+    --matched         ../MIVIDIA-project/Analysis/02_matched_pockets/02_matched_pockets.csv \
+    --out             Results/site_overlap.csv
+```
+
+then feed it back:
+
+```bash
+python scripts/build_consensus.py ... --site-overlap Results/site_overlap.csv
+```
+
+With it, `comparable` means the two pipelines agreed about the *site* as well
+as producing numbers. A pair whose sites differ is excluded from the
+correlation and the concordance table — it is not evidence about anything.
+A pair with no site data is **unknown, not excluded**: absence of the check
+never quietly shrinks the evidence.
+
+### The numbering trap
+
+Boltz-2 folds from sequence and numbers its output **1..N**. MIVIDIA's pockets
+carry the **AlphaFold model's** numbering. Those coincide only when the model
+starts at residue 1 with no gaps.
+
+Compared directly, every pair would come back with near-zero overlap — which
+reads as *"the two pipelines disagree about the site"* rather than as a units
+error. That is the most plausible-looking wrong answer available here, so
+`compare_sites.py` rebuilds the real mapping from each model's own CA order,
+exactly as boltz2's `common.py` reads its sequence, and `--models-root` is
+required for that reason.
+
+If the run reports that **no** pair shares a site, suspect the numbering
+before believing the result. It says so on stderr.
+
+### What it measures
+
+| column | meaning |
+|---|---|
+| `n_boltz` | residues within 4.5 Å of the predicted ligand (`--cutoff`) |
+| `n_mividia` | residues lining the matched pocket, mutant side (`Shared` + `MutantOnly`) |
+| `overlap_coefficient` | shared ÷ smaller set — **the fair measure here** |
+| `jaccard` | shared ÷ union, kept for reference |
+| `ligand_centre_distance` | Å from the predicted ligand centroid to the pocket centre, after superposition |
+| `same_site` | `overlap_coefficient ≥ --min-overlap` (default 0.5) |
+
+A contact shell is tighter than a detected pocket, so Jaccard systematically
+understates a genuine match — the same reason MIVIDIA's own
+`02b_matching_report.py` reports both. Judge on the overlap coefficient.
+
+Residues are the primary comparison, not coordinates: the two structures live
+in unrelated frames (one an AlphaFold model, one a fresh Boltz-2 fold), so
+coordinates mean nothing until superposed, while residue numbers are shared
+ground. `ligand_centre_distance` is a second opinion — it uses Kabsch
+superposition on shared CA atoms and reports its own RMSD so you can tell
+when the superposition itself was poor.
+
+Only mutant structures are compared: MIVIDIA's residues are keyed by mutation,
+and the mutant pocket is what the mutant's ligand should be judged against.
+Using every role would compare the mutant's ligand to the wild type's pocket.
+
+
 ## Agreement categories
 
 One label per (gene, mutation, drug). `agree_*` and `disagree` are the

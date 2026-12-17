@@ -326,3 +326,43 @@ def load_ligand_atoms(path: Path) -> pd.DataFrame:
         .set_index(["gene", "drug"])
         .sort_index()
     )
+
+
+def load_site_overlap(path: Path) -> pd.DataFrame:
+    """Optional site agreement per pair, from scripts/compare_sites.py.
+
+    Answers the question the main join cannot: do the two deltas describe the
+    same place on the protein? Without it, ``comparable`` means only that
+    both pipelines produced a number for the same (gene, mutation, drug).
+    """
+    frame = pd.read_csv(path)
+    _require(frame, ["gene", "mutation", "drug", "overlap_coefficient"],
+             path, "site overlap")
+
+    out = frame.copy()
+    out["gene"] = out["gene"].map(normalize_gene)
+    out["drug"] = out["drug"].map(normalize_drug)
+    out["mutation"] = [
+        normalize_variant(g, m) for g, m in zip(out["gene"], out["mutation"])
+    ]
+    out = out[out["mutation"].notna()]
+
+    renames = {
+        "overlap_coefficient": "site_overlap",
+        "jaccard": "site_jaccard",
+        "n_shared": "site_shared_residues",
+        "n_boltz": "site_contact_residues",
+        "n_mividia": "site_pocket_residues",
+    }
+    out = out.rename(columns={k: v for k, v in renames.items() if k in out})
+
+    keep = KEY + [
+        c for c in (
+            "same_site", "site_overlap", "site_jaccard",
+            "site_shared_residues", "site_contact_residues",
+            "site_pocket_residues", "ligand_centre_distance",
+            "superposition_rmsd",
+        ) if c in out.columns
+    ]
+    out = out[keep].drop_duplicates(subset=KEY)
+    return out.set_index(KEY).sort_index()

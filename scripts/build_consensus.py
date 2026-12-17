@@ -32,6 +32,7 @@ from consensus import (  # noqa: E402
     load_mividia,
     load_mividia_matched,
     load_mividia_per_pocket,
+    load_site_overlap,
     order_columns,
 )
 from consensus.build import build_per_pocket  # noqa: E402
@@ -61,6 +62,10 @@ PRODUCED_BY = {
     "ligand_atoms": (
         "ligand atom counts",
         "this repository: python scripts/annotate_ligands.py",
+    ),
+    "site_overlap": (
+        "binding-site overlap",
+        "this repository: python scripts/compare_sites.py",
     ),
 }
 
@@ -133,6 +138,10 @@ def main() -> int:
                              "pairs step 03 declined to score")
     parser.add_argument("--ligand-atoms", type=Path,
                         help="ligand_atoms.csv from annotate_ligands.py")
+    parser.add_argument("--site-overlap", type=Path,
+                        help="site_overlap.csv from compare_sites.py. Without "
+                             "it, nothing checks that the two deltas describe "
+                             "the same place on the protein.")
     parser.add_argument("--out", type=Path, default=Path("Results"))
     parser.add_argument(
         "--pocket-selection", choices=sorted(SELECTIONS),
@@ -158,6 +167,7 @@ def main() -> int:
     boltz2 = load_boltz2(args.boltz2)
     matched = load_mividia_matched(args.matched) if args.matched else None
     atoms = load_ligand_atoms(args.ligand_atoms) if args.ligand_atoms else None
+    sites = load_site_overlap(args.site_overlap) if args.site_overlap else None
 
     print(f"MIVIDIA : {len(mividia):>6} scored pairs   {args.mividia}")
     print(f"boltz2  : {len(boltz2):>6} scored pairs   {args.boltz2}")
@@ -199,6 +209,7 @@ def main() -> int:
             boltz2,
             matched=matched,
             ligand_atoms=atoms,
+            sites=sites,
             thresholds=Thresholds(
                 plants_eps=args.plants_eps, pred_eps=args.pred_eps
             ),
@@ -213,6 +224,20 @@ def main() -> int:
     counts = agreement_counts(frame)
     for _, row in counts.iterrows():
         print(f"  {row['agreement']:<20} {row['pairs']:>6}  {row['share']:6.1%}")
+
+    if sites is None:
+        print("\nsite    : not checked. Nothing here verifies the two deltas "
+              "describe the\n          same site; run scripts/compare_sites.py "
+              "and pass --site-overlap.")
+    else:
+        known = frame["same_site"].notna()
+        same = (frame["same_site"] == True).sum()  # noqa: E712
+        print(f"\nsite    : {same} of {int(known.sum())} checked pairs put the "
+              "ligand in the same site")
+        differing = int(known.sum()) - int(same)
+        if differing:
+            print(f"          {differing} pairs disagree about the site and are "
+                  "excluded from 'comparable'")
 
     suspect = frame["suspect_model"].notna().sum()
     if suspect:

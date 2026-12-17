@@ -14,6 +14,7 @@ from .io import (
     load_mividia,
     load_mividia_matched,
     load_mividia_per_pocket,
+    load_site_overlap,
 )
 
 __all__ = [
@@ -25,6 +26,7 @@ __all__ = [
     "load_mividia",
     "load_mividia_matched",
     "load_mividia_per_pocket",
+    "load_site_overlap",
     "DEFAULT_SELECTION",
     "SELECTIONS",
     "SELECTION_NOTES",

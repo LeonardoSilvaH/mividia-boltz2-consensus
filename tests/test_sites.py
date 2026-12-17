@@ -1,0 +1,222 @@
+"""Binding-site comparison, on structures whose answer is known by construction.
+
+The geometry here is deliberately simple: CA atoms spaced ~5 A along an arc,
+and one ligand atom at the midpoint between residues 3 and 4. That midpoint
+is ~2.5 A from each of those two and over 7 A from every other residue, so
+the contact set at a 4.5 A cutoff can only be {3, 4}. Any other answer is the
+code being wrong, not the geometry being ambiguous.
+"""
+
+from __future__ import annotations
+
+import math
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from consensus.sites import (  # noqa: E402
+    StructureError,
+    centre_distance,
+    contact_residues,
+    numbering_from_model,
+    overlap,
+    read_structure,
+    renumber,
+    superpose,
+)
+
+N_RESIDUES = 10
+
+
+def ca_position(index: int) -> np.ndarray:
+    """Residue *index* (0-based) on a gentle arc, ~5 A apart, not collinear."""
+    return np.array(
+        [5.0 * index, 3.0 * math.sin(index * 0.6), 3.0 * math.cos(index * 0.6)]
+    )
+
+
+def write_pdb(path: Path, first_resnum: int, ligand: bool,
+              offset: np.ndarray | None = None) -> Path:
+    offset = np.zeros(3) if offset is None else offset
+    lines, serial = [], 1
+    for index in range(N_RESIDUES):
+        x, y, z = ca_position(index) + offset
+        lines.append(
+            f"ATOM  {serial:>5}  CA  ALA A{first_resnum + index:>4}    "
+            f"{x:>8.3f}{y:>8.3f}{z:>8.3f}  1.00 50.00           C"
+        )
+        serial += 1
+    if ligand:
+        x, y, z = (ca_position(2) + ca_position(3)) / 2 + offset
+        lines.append(
+            f"HETATM{serial:>5}  C1  LIG B   1    "
+            f"{x:>8.3f}{y:>8.3f}{z:>8.3f}  1.00 50.00           C"
+        )
+    path.write_text("\n".join(lines) + "\nEND\n")
+    return path
+
+
+CIF = """data_test
+loop_
+_atom_site.group_PDB
+_atom_site.id
+_atom_site.type_symbol
+_atom_site.label_atom_id
+_atom_site.label_comp_id
+_atom_site.auth_asym_id
+_atom_site.label_seq_id
+_atom_site.Cartn_x
+_atom_site.Cartn_y
+_atom_site.Cartn_z
+ATOM 1 C CA ALA A 1 0.000 0.000 3.000
+ATOM 2 C CA ALA A 2 5.000 1.694 2.476
+ATOM 3 C CA ALA A 3 10.000 2.794 0.871
+ATOM 4 C CA ALA A 4 15.000 2.822 -0.995
+HETATM 5 C C1 LIG B . 12.500 2.808 -0.062
+#
+"""
+
+
+def test_contacts_are_the_two_nearest_residues(tmp_path):
+    path = write_pdb(tmp_path / "pred.pdb", first_resnum=1, ligand=True)
+    structure = read_structure(path)
+    assert structure.has_ligand
+    assert contact_residues(structure, cutoff=4.5) == {3, 4}
+
+
+def test_cutoff_is_honoured(tmp_path):
+    path = write_pdb(tmp_path / "pred.pdb", first_resnum=1, ligand=True)
+    structure = read_structure(path)
+    assert contact_residues(structure, cutoff=1.0) == set()
+    assert contact_residues(structure, cutoff=10.0) > {3, 4}
+
+
+def test_a_structure_without_a_ligand_is_refused(tmp_path):
+    path = write_pdb(tmp_path / "apo.pdb", first_resnum=1, ligand=False)
+    structure = read_structure(path)
+    assert not structure.has_ligand
+    with pytest.raises(StructureError, match="no ligand"):
+        contact_residues(structure)
+
+
+def test_cif_is_parsed_by_column_name(tmp_path):
+    path = tmp_path / "pred.cif"
+    path.write_text(CIF)
+    structure = read_structure(path)
+    assert structure.has_ligand
+    assert contact_residues(structure, cutoff=4.5) == {3, 4}
+
+
+def test_cif_and_pdb_agree(tmp_path):
+    cif = tmp_path / "a.cif"
+    cif.write_text(CIF)
+    from_cif = contact_residues(read_structure(cif), cutoff=4.5)
+
+    pdb = write_pdb(tmp_path / "a.pdb", first_resnum=1, ligand=True)
+    from_pdb = contact_residues(read_structure(pdb), cutoff=4.5)
+    assert from_cif == from_pdb
+
+
+# ---------------------------------------------------------------------------
+# The numbering trap
+# ---------------------------------------------------------------------------
+
+def test_numbering_is_read_from_the_model(tmp_path):
+    model = write_pdb(tmp_path / "ranked_0.pdb", first_resnum=101, ligand=False)
+    assert numbering_from_model(model) == list(range(101, 101 + N_RESIDUES))
+
+
+def test_renumbering_bridges_the_two_conventions(tmp_path):
+    # Boltz numbers its prediction 1..N; the AlphaFold model it was folded
+    # from starts at 101. Without this mapping the comparison below finds
+    # zero shared residues, which reads as "different site" rather than as a
+    # units error -- the whole reason this function exists.
+    prediction = write_pdb(tmp_path / "pred.pdb", first_resnum=1, ligand=True)
+    model = write_pdb(tmp_path / "ranked_0.pdb", first_resnum=101, ligand=False)
+
+    raw = contact_residues(read_structure(prediction), cutoff=4.5)
+    assert raw == {3, 4}
+
+    mapped = renumber(raw, numbering_from_model(model))
+    assert mapped == {103, 104}
+
+    mividia_pocket = {103, 104, 105}
+    assert overlap(raw, mividia_pocket)["n_shared"] == 0      # the trap
+    assert overlap(mapped, mividia_pocket)["n_shared"] == 2   # the fix
+
+
+def test_renumbering_drops_indices_outside_the_model():
+    assert renumber({1, 99}, [101, 102, 103]) == {101}
+
+
+# ---------------------------------------------------------------------------
+# Overlap measures
+# ---------------------------------------------------------------------------
+
+def test_overlap_measures():
+    measures = overlap({103, 104}, {103, 104, 105})
+    assert measures["n_shared"] == 2
+    assert measures["jaccard"] == pytest.approx(2 / 3)
+    # A contact shell is smaller than a pocket, so Jaccard understates the
+    # match and the overlap coefficient recovers it. Both are reported.
+    assert measures["overlap_coefficient"] == pytest.approx(1.0)
+
+
+def test_disjoint_sites_score_zero():
+    measures = overlap({1, 2, 3}, {50, 51})
+    assert measures["n_shared"] == 0
+    assert measures["jaccard"] == 0.0
+    assert measures["overlap_coefficient"] == 0.0
+
+
+def test_empty_sets_do_not_divide_by_zero():
+    measures = overlap(set(), set())
+    assert math.isnan(measures["jaccard"])
+    assert math.isnan(measures["overlap_coefficient"])
+
+
+# ---------------------------------------------------------------------------
+# Coordinates
+# ---------------------------------------------------------------------------
+
+def test_superposition_recovers_a_known_shift(tmp_path):
+    shift = np.array([25.0, -4.0, 7.0])
+    prediction = write_pdb(tmp_path / "pred.pdb", first_resnum=1, ligand=True)
+    model = write_pdb(
+        tmp_path / "ranked_0.pdb", first_resnum=101, ligand=False, offset=shift
+    )
+
+    predicted = read_structure(prediction)
+    reference = read_structure(model, ligand_chain="").ca
+    mapping = numbering_from_model(model)
+
+    rotation, translation, rmsd = superpose(predicted.ca, reference, mapping)
+    assert rmsd == pytest.approx(0.0, abs=1e-6)
+
+    # The ligand, carried into the model's frame, must land where it sat
+    # relative to the protein -- between residues 3 and 4, now shifted.
+    #
+    # Tolerance is 1e-3 A because that is what PDB stores: coordinates are
+    # written to three decimals, so the file cannot round-trip an exact
+    # float. The expected value here is computed from unrounded positions.
+    centroid = predicted.ligand_centroid() @ rotation + translation
+    expected = (ca_position(2) + ca_position(3)) / 2 + shift
+    assert centroid == pytest.approx(expected, abs=1e-3)
+
+
+def test_superposition_needs_enough_shared_atoms(tmp_path):
+    prediction = write_pdb(tmp_path / "pred.pdb", first_resnum=1, ligand=True)
+    predicted = read_structure(prediction)
+    with pytest.raises(StructureError, match="cannot superpose"):
+        superpose(predicted.ca, {("A", 900): np.zeros(3)})
+
+
+def test_centre_distance_handles_missing_values():
+    assert math.isnan(centre_distance(None, np.zeros(3)))
+    assert math.isnan(centre_distance(np.zeros(3), None))
+    assert math.isnan(centre_distance(np.zeros(3), np.array([np.nan] * 3)))
+    assert centre_distance(np.array([3.0, 4.0, 0.0]), np.zeros(3)) == pytest.approx(5.0)
