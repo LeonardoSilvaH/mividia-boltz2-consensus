@@ -200,3 +200,57 @@ def test_without_site_data_nothing_is_excluded_for_it():
     )
     assert frame["same_site"].isna().all()
     assert frame["comparable"].any()
+
+
+def test_centroid_distance_gates_the_evidence_the_same_way(tmp_path):
+    """compare_centroids.py answers the same question in angstroms."""
+    import pandas as pd
+
+    from consensus import build, load_site_overlap
+
+    sites = pd.DataFrame(
+        [
+            {"gene": "KRAS", "mutation": "KRAS-G12D", "drug": "Trametinib",
+             "centroid_distance": 2.4, "same_site": True},
+            {"gene": "KRAS", "mutation": "KRAS-G12C", "drug": "Trametinib",
+             "centroid_distance": 18.7, "same_site": False},
+        ]
+    )
+    path = tmp_path / "centroid_distance.csv"
+    sites.to_csv(path, index=False)
+
+    loaded = load_site_overlap(path)
+    assert "ligand_centroid_distance" in loaded.columns
+
+    frame = build(
+        load_mividia(ALL_POCKETS, selection="wt-rank1"),
+        load_boltz2(FIXTURES / "boltz2_deltas.csv"),
+        sites=loaded,
+    )
+
+    def row(mutation):
+        hit = frame[(frame["mutation"] == mutation)
+                    & (frame["drug"] == "Trametinib")]
+        assert len(hit) == 1
+        return hit.iloc[0]
+
+    assert row("KRAS-G12D")["comparable"]
+    assert not row("KRAS-G12C")["comparable"]
+
+
+def test_a_site_file_that_says_nothing_about_the_site_is_refused(tmp_path):
+    """A file with neither measure would silently gate nothing."""
+    import pandas as pd
+    import pytest
+
+    from consensus.io import SchemaError
+    from consensus import load_site_overlap
+
+    path = tmp_path / "empty_evidence.csv"
+    pd.DataFrame(
+        [{"gene": "KRAS", "mutation": "KRAS-G12D", "drug": "Trametinib",
+          "note": "looked fine"}]
+    ).to_csv(path, index=False)
+
+    with pytest.raises(SchemaError, match="centroid_distance"):
+        load_site_overlap(path)

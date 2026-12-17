@@ -231,6 +231,49 @@ Only mutant structures are compared: MIVIDIA's residues are keyed by mutation,
 and the mutant pocket is what the mutant's ligand should be judged against.
 Using every role would compare the mutant's ligand to the wild type's pocket.
 
+### Ligand against ligand, in angstroms
+
+`compare_sites.py` compares Boltz-2's **ligand** against MIVIDIA's **pocket**.
+That asymmetry is avoidable: a PLANTS score belongs to a pose, and CoBDock
+records every pose's centroid under `center_x/y/z` in `pose_data.json` — the
+same file steps 02 and 03 already read. So the MIVIDIA side can be a ligand
+too, at no extra cost and without touching the multi-gigabyte result tree.
+
+```bash
+python scripts/compare_centroids.py \
+    --pose-data   <cobdock results>/pocket_locations/pose_data.json \
+    --results     ../boltz2-mutation-screening/boltz2_work/results.csv \
+    --matched     ../MIVIDIA-project/Analysis/02_matched_pockets/02_matched_pockets.csv \
+    --models-root ../boltz2-mutation-screening/data/consolidated_projects \
+    --out         Results/centroid_distance.csv
+```
+
+It feeds `--site-overlap` exactly like `site_overlap.csv`; the loader takes
+either file.
+
+| column | meaning |
+|---|---|
+| `pose` / `plants_score` | the pose MIVIDIA's Δ came from — lowest CHEMPLP in the matched mutant pocket |
+| `centroid_distance` | Å between that pose and Boltz-2's ligand, after superposition |
+| `nearest_pose` / `nearest_distance` | the *closest* pose in that pocket, and how close |
+| `superposition_rmsd` / `n_superposed` | how well the two frames were aligned, and on how many residues |
+| `same_site` | `centroid_distance ≤ --max-distance` (default **6 Å**, exploratory) |
+
+6 Å is deliberately loose. A drug-sized ligand is itself 5–10 Å across, so
+centroids within 6 Å overlap substantially — but this is a threshold for
+looking, not a claim about what counts as the same pose. Change it with
+`--max-distance` and see how the agreement statistics move.
+
+Read `nearest_distance` beside `centroid_distance`. When the best-scoring pose
+is far away but another pose in the same pocket is close, the two pipelines
+found the **same site and disagreed about which placement wins** — a different
+and much milder failure than landing on opposite ends of the protein.
+
+Read `superposition_rmsd` too. A bad alignment and a genuinely different site
+both produce a large distance, and only the RMSD tells them apart. The same
+numbering trap applies, for the same reason: `--models-root` supplies the
+reference frame CoBDock docked into.
+
 
 ## Agreement categories
 

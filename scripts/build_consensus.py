@@ -65,7 +65,8 @@ PRODUCED_BY = {
     ),
     "site_overlap": (
         "binding-site overlap",
-        "this repository: python scripts/compare_sites.py",
+        "this repository: python scripts/compare_sites.py, or\n"
+        "        scripts/compare_centroids.py",
     ),
 }
 
@@ -139,9 +140,10 @@ def main() -> int:
     parser.add_argument("--ligand-atoms", type=Path,
                         help="ligand_atoms.csv from annotate_ligands.py")
     parser.add_argument("--site-overlap", type=Path,
-                        help="site_overlap.csv from compare_sites.py. Without "
-                             "it, nothing checks that the two deltas describe "
-                             "the same place on the protein.")
+                        help="site_overlap.csv from compare_sites.py, or "
+                             "centroid_distance.csv from compare_centroids.py. "
+                             "Without it, nothing checks that the two deltas "
+                             "describe the same place on the protein.")
     parser.add_argument("--out", type=Path, default=Path("Results"))
     parser.add_argument(
         "--pocket-selection", choices=sorted(SELECTIONS),
@@ -227,7 +229,8 @@ def main() -> int:
 
     if sites is None:
         print("\nsite    : not checked. Nothing here verifies the two deltas "
-              "describe the\n          same site; run scripts/compare_sites.py "
+              "describe the\n          same site; run scripts/compare_sites.py or "
+              "scripts/compare_centroids.py "
               "and pass --site-overlap.")
     else:
         known = frame["same_site"].notna()

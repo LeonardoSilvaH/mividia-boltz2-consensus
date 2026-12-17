@@ -334,10 +334,24 @@ def load_site_overlap(path: Path) -> pd.DataFrame:
     Answers the question the main join cannot: do the two deltas describe the
     same place on the protein? Without it, ``comparable`` means only that
     both pipelines produced a number for the same (gene, mutation, drug).
+
+    Takes either evidence: residue overlap from ``compare_sites.py``, or
+    ligand-centroid distance from ``compare_centroids.py``. They answer the
+    same question from different directions, so a file carrying either (or
+    both) is accepted, and the ``same_site`` column each writes is what
+    ``build`` actually gates on.
     """
     frame = pd.read_csv(path)
-    _require(frame, ["gene", "mutation", "drug", "overlap_coefficient"],
-             path, "site overlap")
+    _require(frame, ["gene", "mutation", "drug"], path, "site overlap")
+
+    evidence = {"overlap_coefficient", "centroid_distance", "same_site"}
+    if not evidence & set(frame.columns):
+        raise SchemaError(
+            f"{path} has none of {', '.join(sorted(evidence))}, so it says "
+            "nothing about whether the two pipelines mean the same site. "
+            "Produce it with scripts/compare_sites.py or "
+            "scripts/compare_centroids.py."
+        )
 
     out = frame.copy()
     out["gene"] = out["gene"].map(normalize_gene)
@@ -353,6 +367,9 @@ def load_site_overlap(path: Path) -> pd.DataFrame:
         "n_shared": "site_shared_residues",
         "n_boltz": "site_contact_residues",
         "n_mividia": "site_pocket_residues",
+        "centroid_distance": "ligand_centroid_distance",
+        "nearest_distance": "nearest_pose_distance",
+        "plants_score": "site_pose_score",
     }
     out = out.rename(columns={k: v for k, v in renames.items() if k in out})
 
@@ -361,7 +378,9 @@ def load_site_overlap(path: Path) -> pd.DataFrame:
             "same_site", "site_overlap", "site_jaccard",
             "site_shared_residues", "site_contact_residues",
             "site_pocket_residues", "ligand_centre_distance",
-            "superposition_rmsd",
+            "ligand_centroid_distance", "nearest_pose_distance",
+            "site_pose_score", "pocket_rank", "pose",
+            "superposition_rmsd", "n_superposed",
         ) if c in out.columns
     ]
     out = out[keep].drop_duplicates(subset=KEY)
